@@ -770,6 +770,22 @@ func (al *AgentLoop) runLLMIteration(
 				"target_channel": al.targetReasoningChannelID(opts.Channel),
 				"channel":        opts.Channel,
 			})
+		{
+			inputTok, outputTok, totalTok := 0, 0, 0
+			if response.Usage != nil {
+				inputTok = response.Usage.PromptTokens
+				outputTok = response.Usage.CompletionTokens
+				totalTok = response.Usage.TotalTokens
+			}
+			logger.InfoCF("agent", "LLM token usage",
+				map[string]any{
+					"agent_id":      agent.ID,
+					"iteration":     iteration,
+					"input_tokens":  inputTok,
+					"output_tokens": outputTok,
+					"total_tokens":  totalTok,
+				})
+		}
 		// Check if no tool calls - we're done
 		if len(response.ToolCalls) == 0 {
 			finalContent = response.Content

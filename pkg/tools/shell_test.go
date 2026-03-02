@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sipeed/picoclaw/pkg/secrets"
 )
 
 // TestShellTool_Success verifies successful command execution
@@ -307,5 +309,56 @@ func TestShellTool_RestrictToWorkspace(t *testing.T) {
 			result.ForLLM,
 			result.ForUser,
 		)
+	}
+}
+
+// TestShellTool_SecretInjection verifies secrets are injected as environment variables
+func TestShellTool_SecretInjection(t *testing.T) {
+	tmpDir := t.TempDir()
+	store := secrets.NewSecretStore(tmpDir)
+	if err := store.Set("MY_SECRET", "s3cret_value_42", secrets.SourceAgent, ""); err != nil {
+		t.Fatalf("failed to set secret: %v", err)
+	}
+
+	tool, err := NewExecTool("", false)
+	if err != nil {
+		t.Fatalf("unable to configure exec tool: %v", err)
+	}
+	tool.SetSecretStore(store)
+
+	result := tool.Execute(context.Background(), map[string]any{
+		"command": "echo $MY_SECRET",
+		"secrets": []any{"MY_SECRET"},
+	})
+
+	if result.IsError {
+		t.Fatalf("expected success, got error: %s", result.ForLLM)
+	}
+	if !strings.Contains(result.ForLLM, "s3cret_value_42") {
+		t.Errorf("expected secret value in output, got: %s", result.ForLLM)
+	}
+}
+
+// TestShellTool_SecretNotFound verifies error when a requested secret does not exist
+func TestShellTool_SecretNotFound(t *testing.T) {
+	tmpDir := t.TempDir()
+	store := secrets.NewSecretStore(tmpDir)
+
+	tool, err := NewExecTool("", false)
+	if err != nil {
+		t.Fatalf("unable to configure exec tool: %v", err)
+	}
+	tool.SetSecretStore(store)
+
+	result := tool.Execute(context.Background(), map[string]any{
+		"command": "echo hello",
+		"secrets": []any{"NONEXISTENT_KEY"},
+	})
+
+	if !result.IsError {
+		t.Fatalf("expected error for missing secret, got success: %s", result.ForLLM)
+	}
+	if !strings.Contains(result.ForLLM, "not found") {
+		t.Errorf("expected 'not found' in error, got: %s", result.ForLLM)
 	}
 }

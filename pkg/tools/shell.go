@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/secrets"
 )
 
 type ExecTool struct {
@@ -22,6 +23,7 @@ type ExecTool struct {
 	denyPatterns        []*regexp.Regexp
 	allowPatterns       []*regexp.Regexp
 	restrictToWorkspace bool
+	secretStore         *secrets.SecretStore
 }
 
 var defaultDenyPatterns = []*regexp.Regexp{
@@ -128,6 +130,13 @@ func (t *ExecTool) Parameters() map[string]any {
 				"type":        "string",
 				"description": "Optional working directory for the command",
 			},
+			"secrets": map[string]any{
+				"type": "array",
+				"items": map[string]any{
+					"type": "string",
+				},
+				"description": "Secret key names to inject as environment variables. Use $KEY_NAME in the command to reference them.",
+			},
 		},
 		"required": []string{"command"},
 	}
@@ -163,6 +172,25 @@ func (t *ExecTool) Execute(ctx context.Context, args map[string]any) *ToolResult
 		return ErrorResult(guardError)
 	}
 
+	// Resolve requested secrets into env vars
+	var secretEnv []string
+	if secretKeys, ok := args["secrets"].([]any); ok && len(secretKeys) > 0 {
+		if t.secretStore == nil {
+			return ErrorResult("secrets requested but no secret store configured")
+		}
+		for _, raw := range secretKeys {
+			key, ok := raw.(string)
+			if !ok {
+				return ErrorResult(fmt.Sprintf("invalid secret key: %v", raw))
+			}
+			value, found := t.secretStore.Get(key)
+			if !found {
+				return ErrorResult(fmt.Sprintf("secret %q not found", key))
+			}
+			secretEnv = append(secretEnv, key+"="+value)
+		}
+	}
+
 	// timeout == 0 means no timeout
 	var cmdCtx context.Context
 	var cancel context.CancelFunc
@@ -181,6 +209,10 @@ func (t *ExecTool) Execute(ctx context.Context, args map[string]any) *ToolResult
 	}
 	if cwd != "" {
 		cmd.Dir = cwd
+	}
+
+	if len(secretEnv) > 0 {
+		cmd.Env = append(os.Environ(), secretEnv...)
 	}
 
 	prepareCommandForTermination(cmd)
@@ -287,10 +319,15 @@ func (t *ExecTool) guardCommand(command, cwd string) string {
 			return ""
 		}
 
-		pathPattern := regexp.MustCompile(`[A-Za-z]:\\[^\\\"']+|/[^\s\"']+`)
-		matches := pathPattern.FindAllString(cmd, -1)
+		// Strip URLs before checking for filesystem paths
+		urlPattern := regexp.MustCompile(`https?://[^\s\"']+`)
+		cmdNoURLs := urlPattern.ReplaceAllString(cmd, "")
 
-		for _, raw := range matches {
+		pathPattern := regexp.MustCompile(`[A-Za-z]:\\[^\\\"']+|(?:^|\s|@|=)(/[^\s\"']+)`)
+		submatches := pathPattern.FindAllStringSubmatch(cmdNoURLs, -1)
+
+		for _, sm := range submatches {
+			raw := sm[len(sm)-1]
 			p, err := filepath.Abs(raw)
 			if err != nil {
 				continue
@@ -308,6 +345,10 @@ func (t *ExecTool) guardCommand(command, cwd string) string {
 	}
 
 	return ""
+}
+
+func (t *ExecTool) SetSecretStore(store *secrets.SecretStore) {
+	t.secretStore = store
 }
 
 func (t *ExecTool) SetTimeout(timeout time.Duration) {

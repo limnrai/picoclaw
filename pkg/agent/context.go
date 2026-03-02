@@ -13,6 +13,7 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/sipeed/picoclaw/pkg/secrets"
 	"github.com/sipeed/picoclaw/pkg/skills"
 )
 
@@ -20,6 +21,7 @@ type ContextBuilder struct {
 	workspace    string
 	skillsLoader *skills.SkillsLoader
 	memory       *MemoryStore
+	secretStore  *secrets.SecretStore
 
 	// Cache for system prompt to avoid rebuilding on every call.
 	// This fixes issue #607: repeated reprocessing of the entire context.
@@ -43,7 +45,7 @@ func getGlobalConfigDir() string {
 	return filepath.Join(home, ".picoclaw")
 }
 
-func NewContextBuilder(workspace string) *ContextBuilder {
+func NewContextBuilder(workspace string, secretStore *secrets.SecretStore) *ContextBuilder {
 	// builtin skills: skills directory in current project
 	// Use the skills/ directory under the current working directory
 	wd, _ := os.Getwd()
@@ -54,6 +56,7 @@ func NewContextBuilder(workspace string) *ContextBuilder {
 		workspace:    workspace,
 		skillsLoader: skills.NewSkillsLoader(workspace, globalSkillsDir, builtinSkillsDir),
 		memory:       NewMemoryStore(workspace),
+		secretStore:  secretStore,
 	}
 }
 
@@ -102,6 +105,37 @@ func (cb *ContextBuilder) BuildSystemPrompt() string {
 The following skills extend your capabilities. To use a skill, read its SKILL.md file using the read_file tool.
 
 %s`, skillsSummary))
+	}
+
+	// Secrets - list available keys so agent knows to use get_secret tool
+	if cb.secretStore != nil {
+		keys := cb.secretStore.Keys()
+		if len(keys) > 0 {
+			var sb strings.Builder
+			sb.WriteString("# Available Secrets\n\n")
+			sb.WriteString("When running commands that need credentials, use the `secrets` parameter on the `exec` tool to inject them as environment variables. Reference them with $KEY_NAME in the command. Do NOT retrieve secrets with `get_secret` and paste them into commands — the values may get corrupted.\nUse `set_secret` to store new secrets.\n")
+			for _, k := range keys {
+				fmt.Fprintf(&sb, "- `%s`\n", k)
+			}
+
+			// Check skills for missing secrets
+			allSkills := cb.skillsLoader.ListSkills()
+			var missing []string
+			for _, s := range allSkills {
+				for _, sec := range s.Secrets {
+					if !cb.secretStore.Has(sec) {
+						missing = append(missing, fmt.Sprintf("%s (skill: %s)", sec, s.Name))
+					}
+				}
+			}
+			if len(missing) > 0 {
+				sb.WriteString("\n**Missing secrets:**\n")
+				for _, m := range missing {
+					fmt.Fprintf(&sb, "- `%s`\n", m)
+				}
+			}
+			parts = append(parts, sb.String())
+		}
 	}
 
 	// Memory context
@@ -181,6 +215,7 @@ func (cb *ContextBuilder) sourcePaths() []string {
 		filepath.Join(cb.workspace, "USER.md"),
 		filepath.Join(cb.workspace, "IDENTITY.md"),
 		filepath.Join(cb.workspace, "memory", "MEMORY.md"),
+		filepath.Join(cb.workspace, "secrets", "secrets.json"),
 	}
 }
 
