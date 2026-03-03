@@ -27,6 +27,7 @@ build/
 config/config.json
 config/secrets/*.env
 **/secrets/secrets.json
+config/skills/
 
 # Test
 coverage.txt
